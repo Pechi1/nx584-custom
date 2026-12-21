@@ -2,7 +2,7 @@
 
 Extended Home Assistant custom integration for **NX584 / Aritech CS575** alarm panels (communicating via [`pynx584`](https://github.com/kk7ds/pynx584)).
 
-> **Notice:** This repository is a modified fork based on the official [Home Assistant NX584 integration](https://home-assistant.io) (licensed under Apache License 2.0).
+> **Notice:** This repository is based on the official [Home Assistant NX584 integration](https://github.com) (licensed under Apache License 2.0). All enhancements have been developed and tested exclusively with an **Aritech CS575** alarm panel; compatibility with other NX584-compatible panels (such as Caddx/GE NX-4/6/8) is untested.
 
 ## Installation
 
@@ -18,3 +18,10 @@ Extended Home Assistant custom integration for **NX584 / Aritech CS575** alarm p
 
 ## Configuration
 Configuration works identically to the built-in integration (see the [official Home Assistant NX584 documentation](https://home-assistant.io)). This custom component automatically overrides the built-in `nx584` integration.
+
+## Enhancements over the Built-in Integration
+- **Multi-Partition Support:** Automatically creates individual `alarm_control_panel` entities for all partitions reported by the panel (using the proper partition bitmask for arm/disarm commands).
+- **Accurate Armed States:** Distinguishes between **Armed Home (`Stay`)** via the `"Entryguard (stay mode)"` condition flag and **Armed Away (`Exit`)**, and displays **Arming** during active `"Exit 1"` / `"Exit 2"` delays.
+- **Extended Diagnostics:** Exposes `partition` and `condition_flags` directly as entity attributes.
+- **Responsive UI Updates:** Performs an immediate state refresh after arm/disarm commands to avoid polling delays.
+- **Fast Development Reloading:** Includes `hot_reload.py` (MIT License, by David Coulson) to reload Python changes via the `nx584.reload_code` action without restarting Home Assistant.

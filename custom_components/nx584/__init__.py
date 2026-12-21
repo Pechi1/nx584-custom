@@ -19,6 +19,7 @@ from homeassistant.util.hass_dict import HassKey
 
 from .const import DEFAULT_NAME, DOMAIN, REQUEST_TIMEOUT
 from .services import async_setup_services
+from . import hot_reload
 
 CONFIG_SCHEMA = cv.platform_only_config_schema(DOMAIN)
 
@@ -59,6 +60,7 @@ async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
 
 async def async_setup_entry(hass: HomeAssistant, entry: NX584ConfigEntry) -> None:
     """Set up NX584 from a config entry."""
+    hot_reload.async_register(hass)
     client = create_client(entry.data[CONF_HOST], entry.data[CONF_PORT])
     try:
         zones, version = await hass.async_add_executor_job(_fetch_zones, client)
@@ -69,11 +71,13 @@ async def async_setup_entry(hass: HomeAssistant, entry: NX584ConfigEntry) -> Non
 
     entry.runtime_data = NX584Data(client, zones, version)
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
+    await hot_reload.async_setup_entry_done(hass)
 
 
 async def async_unload_entry(hass: HomeAssistant, entry: NX584ConfigEntry) -> None:
     """Unload a config entry."""
     await hass.config_entries.async_unload_platforms_or_raise(entry, PLATFORMS)
+    hot_reload.unload_entry_done(hass, entry)
 
 
 async def async_import_yaml(hass: HomeAssistant, import_data: dict[str, Any]) -> None:
