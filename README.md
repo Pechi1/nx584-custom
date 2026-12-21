@@ -25,3 +25,6 @@ Configuration works identically to the built-in integration (see the [official H
 - **Extended Diagnostics:** Exposes `partition` and `condition_flags` directly as entity attributes.
 - **Responsive UI Updates:** Performs an immediate state refresh after arm/disarm commands to avoid polling delays.
 - **Fast Development Reloading:** Includes `hot_reload.py` (MIT License, by David Coulson) to reload Python changes via the `nx584.reload_code` action without restarting Home Assistant.
+- **Partition Ready-to-Arm Sensors:** Creates a dedicated `Ready to arm` binary sensor per partition so you can see at a glance whether all zones in that area are closed.
+- **Zone Trouble & Flag Attributes:** Exposes `problem`, `condition_flags`, and `type_flags` directly as live attributes on every zone binary sensor.
+- **Aritech LCD Umlaut Support:** Automatically decodes Aritech CS575 LCD character codes (such as `ü` and `ö`) into proper UTF-8 zone names.
