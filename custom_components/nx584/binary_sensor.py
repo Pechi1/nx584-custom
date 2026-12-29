@@ -1,12 +1,9 @@
 """Support for exposing NX584 elements as sensors."""
 
-from datetime import timedelta
 import logging
-import threading
 from typing import Any, override
 
 import probatio
-import requests
 
 from homeassistant.components.binary_sensor import (
     DEVICE_CLASSES_SCHEMA as BINARY_SENSOR_DEVICE_CLASSES_SCHEMA,
@@ -14,63 +11,82 @@ from homeassistant.components.binary_sensor import (
     BinarySensorDeviceClass,
     BinarySensorEntity,
 )
-from homeassistant.const import CONF_HOST, CONF_PORT
-from homeassistant.core import HomeAssistant
+from homeassistant.const import CONF_HOST, CONF_PORT, EntityCategory
+from homeassistant.core import HomeAssistant, callback
 from homeassistant.helpers import config_validation as cv
 from homeassistant.helpers.entity_platform import (
     AddConfigEntryEntitiesCallback,
     AddEntitiesCallback,
 )
 from homeassistant.helpers.typing import ConfigType, DiscoveryInfoType
-from homeassistant.helpers.update_coordinator import (
-    CoordinatorEntity,
-    DataUpdateCoordinator,
-    UpdateFailed,
+from homeassistant.helpers.update_coordinator import CoordinatorEntity
+
+from . import NX584ConfigEntry, async_import_yaml
+from .const import (
+    CONF_EXCLUDE_ZONES,
+    CONF_PARTITIONS,
+    CONF_ZONE_PARTITIONS,
+    CONF_ZONE_TYPES,
+    DEFAULT_HOST,
+    DEFAULT_PORT,
 )
-
-from . import NX584ConfigEntry, async_import_yaml, create_client
-from .const import CONF_EXCLUDE_ZONES, CONF_ZONE_TYPES, DEFAULT_HOST, DEFAULT_PORT
-
-ARITECH_CHAR_MAP = str.maketrans(
-    {
-        "\x9c": "ü",
-        "\x81": "ü",
-        "\xfc": "ü",
-        "\x96": "ö",
-        "\x94": "ö",
-        "\xf6": "ö",
-        "\x84": "ä",
-        "\xe4": "ä",
-        "\x8e": "Ä",
-        "\xc4": "Ä",
-        "\x99": "Ö",
-        "\xd6": "Ö",
-        "\x9a": "Ü",
-        "\xdc": "Ü",
-        "\xe1": "ß",
-        "\xdf": "ß",
-    }
+from .coordinator import (
+    NX584Coordinator,
+    NX584SystemCoordinator,
+    fix_zone_name,
+    zone_problems,
 )
-
-
-def _fix_zone_name(name: str) -> str:
-    """Translate Aritech CS575 LCD character codes into proper UTF-8 umlauts."""
-    return name.translate(ARITECH_CHAR_MAP)
 
 _LOGGER = logging.getLogger(__name__)
 
-BYPASS_ZONE_FLAGS = {"Bypass", "Inhibit"}
-PROBLEM_ZONE_FLAGS = {
-    "Trouble",
-    "Low battery",
-    "Tamper",
-    "Loss of supervision",
-    "Alarm memory",
+# Unique ID suffix: name, device class, flags of the system status
+SYSTEM_SENSORS: dict[str, tuple[str, BinarySensorDeviceClass, set[str]]] = {
+    "ac_fail": ("AC failure", BinarySensorDeviceClass.PROBLEM, {"AC fail"}),
+    "low_battery": ("Battery", BinarySensorDeviceClass.BATTERY, {"Low battery"}),
+    "box_tamper": (
+        "Box tamper",
+        BinarySensorDeviceClass.TAMPER,
+        {"Box tamper", "Expander box tamper"},
+    ),
+    "siren": (
+        "Siren trouble",
+        BinarySensorDeviceClass.PROBLEM,
+        {"Siren tamper/trouble", "Expander bell fault"},
+    ),
+    "fuse": (
+        "Fuse or ground fault",
+        BinarySensorDeviceClass.PROBLEM,
+        {"Fuse fault", "Ground fault"},
+    ),
+    "expander": (
+        "Expander trouble",
+        BinarySensorDeviceClass.PROBLEM,
+        {
+            "Expander AC failure",
+            "Expander low battery",
+            "Expander loss of supervision",
+            "Expander auxiliary output over current",
+        },
+    ),
+    "communication": (
+        "Communication trouble",
+        BinarySensorDeviceClass.PROBLEM,
+        {
+            "Fail to communicate",
+            "Auxiliary communication channel failure",
+        },
+    ),
+    "phone_line": (
+        "Phone line fault",
+        BinarySensorDeviceClass.PROBLEM,
+        {"Phone fault", "Phone line faulted"},
+    ),
+    "clock": (
+        "Clock not set",
+        BinarySensorDeviceClass.PROBLEM,
+        {"Loss of system time"},
+    ),
 }
-
-# How long the server holds an event request open when there is nothing new.
-EVENTS_POLL_TIMEOUT = 60
-PARTITION_SCAN_INTERVAL = timedelta(seconds=3)
 
 ZONE_TYPES_SCHEMA = probatio.Schema(
     {cv.positive_int: BINARY_SENSOR_DEVICE_CLASSES_SCHEMA}
@@ -86,16 +102,6 @@ PLATFORM_SCHEMA = BINARY_SENSOR_PLATFORM_SCHEMA.extend(
         probatio.Optional(CONF_ZONE_TYPES, default={}): ZONE_TYPES_SCHEMA,
     }
 )
-
-
-def _zone_flags_indicate_bypass(zone_flags: list[str]) -> bool:
-    """Return if NX584 zone condition flags indicate bypass."""
-    return not BYPASS_ZONE_FLAGS.isdisjoint(zone_flags)
-
-
-def _zone_flags_indicate_problem(zone_flags: list[str]) -> bool:
-    """Return if NX584 zone condition flags indicate a trouble/problem state."""
-    return not PROBLEM_ZONE_FLAGS.isdisjoint(zone_flags)
 
 
 async def async_setup_platform(
@@ -123,84 +129,84 @@ async def async_setup_entry(
 ) -> None:
     """Set up the NX584 zone and partition sensors from a config entry."""
     data = entry.runtime_data
-    exclude: list[int] = entry.options.get(CONF_EXCLUDE_ZONES, [])
-    zone_types: dict[str, str] = entry.options.get(CONF_ZONE_TYPES, {})
+    selected: list[int] = entry.options.get(CONF_PARTITIONS, [])
+    known_partitions: set[int] = set()
 
-    if tuple(int(v) for v in data.version.split(".")) < (0, 2):
-        _LOGGER.error("NX584 is too old to use for sensors (>=0.2 required)")
+    @callback
+    def _async_add_new_partitions() -> None:
+        new = [
+            number
+            for number in sorted(data.partitions.data)
+            if number not in known_partitions and (not selected or number in selected)
+        ]
+        known_partitions.update(new)
+        if new:
+            async_add_entities(
+                NX584PartitionReadySensor(
+                    data.partitions, entry.title, entry.entry_id, number
+                )
+                for number in new
+            )
+
+    _async_add_new_partitions()
+    entry.async_on_unload(data.partitions.async_add_listener(_async_add_new_partitions))
+
+    async_add_entities(
+        [NX584PanelConnectionSensor(data.system, entry.title, entry.entry_id)]
+    )
+    if data.system.data.flags is not None:
+        async_add_entities(
+            NX584SystemSensor(data.system, entry.title, entry.entry_id, key)
+            for key in SYSTEM_SENSORS
+        )
+
+    # This is the version of the server's API, not that of the pynx584 package.
+    if [int(v) for v in data.version.split(".")] < [1, 1]:
+        _LOGGER.error("NX584 is too old to use for sensors (pynx584 >=0.2 required)")
         return
 
-    entities: list[BinarySensorEntity] = []
+    exclude: list[int] = entry.options.get(CONF_EXCLUDE_ZONES, [])
+    zone_types: dict[str, str] = entry.options.get(CONF_ZONE_TYPES, {})
+    zone_partitions: dict[str, list[int]] = entry.options.get(CONF_ZONE_PARTITIONS, {})
+    known_zones: set[int] = set()
 
-    async def _async_update_partitions() -> dict[int, dict[str, Any]]:
-        try:
-            partitions = await hass.async_add_executor_job(
-                data.client.list_partitions
-            )
-        except (requests.exceptions.ConnectionError, requests.exceptions.Timeout) as err:
-            raise UpdateFailed(f"Error communicating with NX584: {err}") from err
-        return {int(part["number"]): part for part in partitions}
-
-    partition_coordinator = DataUpdateCoordinator(
-        hass,
-        _LOGGER,
-        name=f"{entry.title} partitions",
-        update_method=_async_update_partitions,
-        update_interval=PARTITION_SCAN_INTERVAL,
-    )
-    await partition_coordinator.async_config_entry_first_refresh()
-
-    for part_num in sorted(partition_coordinator.data):
-        entities.append(
-            NX584PartitionReadySensor(
-                partition_coordinator,
-                entry.title,
-                entry.entry_id,
-                part_num,
-            )
+    @callback
+    def _async_add_new_zones() -> None:
+        # Excluded zones go last, so they don't take the entity ID of a used zone.
+        new = sorted(
+            data.zones.data.keys() - known_zones,
+            key=lambda number: (number in exclude, number),
         )
-
-    if data.zones:
-        zone_sensors: dict[int, NX584ZoneSensor] = {}
-
-        for zone in sorted(data.zones, key=lambda zone: zone["number"] in exclude):
-            enabled = zone["number"] not in exclude
-            entities.append(
+        known_zones.update(new)
+        if new:
+            async_add_entities(
                 NX584ZoneSensor(
-                    zone,
+                    data.zones,
+                    number,
                     BinarySensorDeviceClass(
-                        zone_types.get(
-                            str(zone["number"]), BinarySensorDeviceClass.OPENING
-                        )
+                        zone_types.get(str(number), BinarySensorDeviceClass.OPENING)
                     ),
                     entry.entry_id,
-                    zone_sensors,
-                    enabled,
+                    number not in exclude,
+                    zone_partitions.get(str(number), []),
                 )
+                for number in new
             )
 
-        async_add_entities(entities)
-
-        watcher = NX584Watcher(
-            create_client(entry.data[CONF_HOST], entry.data[CONF_PORT]),
-            zone_sensors,
-        )
-        entry.async_on_unload(watcher.stop)
-        watcher.start()
-    else:
+    if not data.zones.data:
         _LOGGER.warning("No zones found on NX584")
-        async_add_entities(entities)
+    _async_add_new_zones()
+    entry.async_on_unload(data.zones.async_add_listener(_async_add_new_zones))
 
 
 class NX584PartitionReadySensor(
-    CoordinatorEntity[DataUpdateCoordinator[dict[int, dict[str, Any]]]],
-    BinarySensorEntity,
+    CoordinatorEntity[NX584Coordinator], BinarySensorEntity
 ):
     """Representation of a partition's 'Ready to arm' status."""
 
     def __init__(
         self,
-        coordinator: DataUpdateCoordinator[dict[int, dict[str, Any]]],
+        coordinator: NX584Coordinator,
         title: str,
         entry_id: str,
         partition: int,
@@ -243,46 +249,52 @@ class NX584PartitionReadySensor(
             "partition": self._partition,
             "condition_flags": self._partition_data.get("condition_flags", []),
         }
-class NX584ZoneSensor(BinarySensorEntity):
-    """Representation of a NX584 zone as a sensor."""
 
-    _attr_should_poll = False
+
+class NX584ZoneSensor(CoordinatorEntity[NX584Coordinator], BinarySensorEntity):
+    """Representation of a NX584 zone as a sensor."""
 
     def __init__(
         self,
-        zone: dict[str, Any],
+        coordinator: NX584Coordinator,
+        number: int,
         zone_type: BinarySensorDeviceClass,
         entry_id: str,
-        zone_sensors: dict[int, NX584ZoneSensor],
-        enabled_default: bool = True,
+        enabled_default: bool,
+        partitions: list[int],
     ) -> None:
         """Initialize the nx584 binary sensor."""
-        self._zone = zone
-        self._zone_sensors = zone_sensors
+        super().__init__(coordinator)
+        self._number = number
+        self._partitions = partitions
+        self._zone = coordinator.data[number]
         self._attr_device_class = zone_type
-        self._attr_unique_id = f"{entry_id}_{zone['number']}"
+        self._attr_unique_id = f"{entry_id}_{number}"
         self._attr_entity_registry_enabled_default = enabled_default
 
+    @callback
     @override
-    async def async_added_to_hass(self) -> None:
-        """Start receiving zone events."""
-        self._zone_sensors[self._zone["number"]] = self
+    def _handle_coordinator_update(self) -> None:
+        """Take over the zone's new data."""
+        self._zone = self.coordinator.data.get(self._number, self._zone)
+        super()._handle_coordinator_update()
 
+    @property
     @override
-    async def async_will_remove_from_hass(self) -> None:
-        """Stop receiving zone events."""
-        self._zone_sensors.pop(self._zone["number"], None)
+    def available(self) -> bool:
+        """Return if the server reports this zone."""
+        return super().available and self._number in self.coordinator.data
 
     @property
     @override
     def name(self) -> str:
         """Return the name of the binary sensor."""
-        return _fix_zone_name(self._zone["name"])
+        return fix_zone_name(self._zone["name"])
 
     @property
     @override
-    def is_on(self) -> bool:
-        """Return true if the binary sensor is on."""
+    def is_on(self) -> bool | None:
+        """Return true if the zone is open, None if its state is not known yet."""
         return self._zone["state"]
 
     @property
@@ -291,68 +303,65 @@ class NX584ZoneSensor(BinarySensorEntity):
         """Return the state attributes."""
         flags = self._zone.get("condition_flags", [])
         return {
-            "zone_number": self._zone["number"],
+            "zone_number": self._number,
+            "partitions": self._partitions,
             "bypassed": self._zone.get("bypassed", False),
-            "problem": _zone_flags_indicate_problem(flags),
+            "problem": bool(zone_problems(flags)),
             "condition_flags": flags,
             "type_flags": self._zone.get("type_flags", []),
         }
 
 
-class NX584Watcher(threading.Thread):
-    """Event listener thread to process NX584 events."""
+class NX584PanelConnectionSensor(
+    CoordinatorEntity[NX584SystemCoordinator], BinarySensorEntity
+):
+    """Whether the server still hears from the panel."""
+
+    _attr_device_class = BinarySensorDeviceClass.CONNECTIVITY
+    _attr_entity_category = EntityCategory.DIAGNOSTIC
 
     def __init__(
-        self,
-        client,
-        zone_sensors: dict[int, NX584ZoneSensor],
+        self, coordinator: NX584SystemCoordinator, title: str, entry_id: str
     ) -> None:
-        """Initialize NX584 watcher thread."""
-        super().__init__()
-        self.daemon = True
-        self._client = client
-        self._zone_sensors = zone_sensors
-        self._stop_event = threading.Event()
+        """Initialize the sensor."""
+        super().__init__(coordinator)
+        self._attr_name = f"{title} Panel connection"
+        self._attr_unique_id = f"{entry_id}_panel_connection"
 
-    def stop(self) -> None:
-        """Ask the watcher to stop once the pending request returns."""
-        self._stop_event.set()
-
-    def _process_zone_event(self, event):
-        zone = event["zone"]
-        if zone_sensor := self._zone_sensors.get(zone):
-            zone_sensor._zone["state"] = event["zone_state"]  # noqa: SLF001
-            if "zone_flags" in event:
-                zone_sensor._zone["condition_flags"] = list(event["zone_flags"])  # noqa: SLF001
-                zone_sensor._zone["bypassed"] = _zone_flags_indicate_bypass(  # noqa: SLF001
-                    event["zone_flags"]
-                )
-            zone_sensor.schedule_update_ha_state()
-
-    def _process_events(self, events):
-        for event in events:
-            if event.get("type") == "zone_status":
-                self._process_zone_event(event)
-
-    def _run(self):
-        """Throw away any existing events so we don't replay history."""
-        self._client.get_events(timeout=EVENTS_POLL_TIMEOUT)
-        while not self._stop_event.is_set():
-            events = self._client.get_events(timeout=EVENTS_POLL_TIMEOUT)
-            if events and not self._stop_event.is_set():
-                self._process_events(events)
-
+    @property
     @override
-    def run(self):
-        """Run the watcher."""
-        while not self._stop_event.is_set():
-            try:
-                self._run()
-            except (
-                requests.exceptions.ConnectionError,
-                requests.exceptions.Timeout,
-            ):
-                if self._stop_event.is_set():
-                    return
-                _LOGGER.error("Failed to reach NX584 server")
-                self._stop_event.wait(10)
+    def is_on(self) -> bool:
+        """Return true if the panel is connected."""
+        return self.coordinator.data.panel_connected
+
+
+class NX584SystemSensor(CoordinatorEntity[NX584SystemCoordinator], BinarySensorEntity):
+    """A fault of the panel as a whole."""
+
+    _attr_entity_category = EntityCategory.DIAGNOSTIC
+
+    def __init__(
+        self, coordinator: NX584SystemCoordinator, title: str, entry_id: str, key: str
+    ) -> None:
+        """Initialize the sensor."""
+        super().__init__(coordinator)
+        name, self._attr_device_class, self._flags = SYSTEM_SENSORS[key]
+        self._attr_name = f"{title} {name}"
+        self._attr_unique_id = f"{entry_id}_system_{key}"
+
+    @property
+    def _active(self) -> list[str]:
+        """Return the flags that are set."""
+        return [f for f in self.coordinator.data.flags or [] if f in self._flags]
+
+    @property
+    @override
+    def is_on(self) -> bool:
+        """Return true if there is a fault."""
+        return bool(self._active)
+
+    @property
+    @override
+    def extra_state_attributes(self) -> dict[str, Any]:
+        """Return the exact faults."""
+        return {"status_flags": self._active}

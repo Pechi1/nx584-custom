@@ -1,0 +1,89 @@
+{
+  "config": {
+    "abort": {
+      "already_configured": "Gerät ist bereits konfiguriert",
+      "cannot_connect": "Verbindung fehlgeschlagen",
+      "unknown": "Unerwarteter Fehler"
+    },
+    "error": {
+      "cannot_connect": "Verbindung fehlgeschlagen",
+      "unknown": "Unerwarteter Fehler"
+    },
+    "step": {
+      "user": {
+        "data": {
+          "host": "Host",
+          "port": "Port"
+        },
+        "data_description": {
+          "host": "Hostname oder IP-Adresse des Rechners, auf dem der NX584-Server läuft.",
+          "port": "TCP-Port des NX584-Servers."
+        }
+      }
+    }
+  },
+  "issues": {
+    "deprecated_yaml_import_issue_cannot_connect": {
+      "title": "Der YAML-Import von {integration_title} ist fehlgeschlagen",
+      "description": "Die YAML-Konfiguration von {integration_title} wird entfernt, der NX584-Server war beim Import aber nicht erreichbar. Prüfe, ob der Server läuft, und starte Home Assistant neu, oder entferne die `{domain}`-Einträge aus `alarm_control_panel` und `binary_sensor` und richte die Integration über die Oberfläche ein."
+    },
+    "deprecated_yaml_import_issue_unknown": {
+      "title": "Der YAML-Import von {integration_title} ist fehlgeschlagen",
+      "description": "Die YAML-Konfiguration von {integration_title} wird entfernt, beim Import ist aber ein unbekannter Fehler aufgetreten. Starte Home Assistant neu, oder entferne die `{domain}`-Einträge aus `alarm_control_panel` und `binary_sensor` und richte die Integration über die Oberfläche ein."
+    }
+  },
+  "services": {
+    "bypass_zone": {
+      "name": "Zone überbrücken",
+      "description": "Überbrückt eine Zone.",
+      "fields": {
+        "zone": {
+          "name": "Zone",
+          "description": "Nummer der zu überbrückenden Zone."
+        }
+      }
+    },
+    "unbypass_zone": {
+      "name": "Überbrückung aufheben",
+      "description": "Hebt die Überbrückung einer Zone auf.",
+      "fields": {
+        "zone": {
+          "name": "Zone",
+          "description": "Nummer der Zone, deren Überbrückung aufgehoben wird."
+        }
+      }
+    }
+  },
+  "options": {
+    "abort": {
+      "not_loaded": "Die Optionen lassen sich nur ändern, wenn die Integration mit dem NX584-Server verbunden ist."
+    },
+    "step": {
+      "init": {
+        "data": {
+          "partitions": "Verwendete Bereiche",
+          "zones": "Verwendete Meldegruppen"
+        },
+        "data_description": {
+          "partitions": "Die Entitäten nicht ausgewählter Bereiche werden entfernt. Ohne Auswahl werden alle Bereiche verwendet.",
+          "zones": "Die Entitäten nicht ausgewählter Meldegruppen werden deaktiviert. Ihre Einstellungen bleiben erhalten."
+        },
+        "title": "Bereiche und Meldegruppen"
+      },
+      "assign": {
+        "title": "Meldegruppen zuordnen",
+        "description": "Wähle für jeden Bereich die zugehörigen Meldegruppen, so wie sie in der Alarmanlage programmiert sind. Eine Meldegruppe kann zu mehreren Bereichen gehören. An der Anlage ändert sich dadurch nichts.",
+        "data": {
+          "partition_1": "Bereich 1",
+          "partition_2": "Bereich 2",
+          "partition_3": "Bereich 3",
+          "partition_4": "Bereich 4",
+          "partition_5": "Bereich 5",
+          "partition_6": "Bereich 6",
+          "partition_7": "Bereich 7",
+          "partition_8": "Bereich 8"
+        }
+      }
+    }
+  }
+}

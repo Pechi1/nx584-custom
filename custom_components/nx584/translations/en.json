@@ -1,0 +1,89 @@
+{
+  "config": {
+    "abort": {
+      "already_configured": "Device is already configured",
+      "cannot_connect": "Failed to connect",
+      "unknown": "Unexpected error"
+    },
+    "error": {
+      "cannot_connect": "Failed to connect",
+      "unknown": "Unexpected error"
+    },
+    "step": {
+      "user": {
+        "data": {
+          "host": "Host",
+          "port": "Port"
+        },
+        "data_description": {
+          "host": "Hostname or IP address of the machine running the NX584 server.",
+          "port": "TCP port of the NX584 server."
+        }
+      }
+    }
+  },
+  "issues": {
+    "deprecated_yaml_import_issue_cannot_connect": {
+      "description": "Configuring {integration_title} using YAML is being removed, but the NX584 server could not be reached while importing your YAML configuration. Make sure the server is running and restart Home Assistant to try the import again, or remove the `{domain}` entries from your `alarm_control_panel` and `binary_sensor` configuration and set up the integration from the UI.",
+      "title": "The {integration_title} YAML configuration import failed"
+    },
+    "deprecated_yaml_import_issue_unknown": {
+      "description": "Configuring {integration_title} using YAML is being removed, but an unknown error occurred while importing your YAML configuration. Restart Home Assistant to try the import again, or remove the `{domain}` entries from your `alarm_control_panel` and `binary_sensor` configuration and set up the integration from the UI.",
+      "title": "The {integration_title} YAML configuration import failed"
+    }
+  },
+  "services": {
+    "bypass_zone": {
+      "description": "Bypasses a zone.",
+      "fields": {
+        "zone": {
+          "description": "The number of the zone to be bypassed.",
+          "name": "Zone"
+        }
+      },
+      "name": "Bypass zone"
+    },
+    "unbypass_zone": {
+      "description": "Un-Bypasses a zone.",
+      "fields": {
+        "zone": {
+          "description": "The number of the zone to be un-bypassed.",
+          "name": "Zone"
+        }
+      },
+      "name": "Un-bypass zone"
+    }
+  },
+  "options": {
+    "abort": {
+      "not_loaded": "The integration must be connected to the NX584 server to change its options."
+    },
+    "step": {
+      "init": {
+        "data": {
+          "partitions": "Partitions in use",
+          "zones": "Zones in use"
+        },
+        "data_description": {
+          "partitions": "The entities of partitions that are not selected are removed. Select none to use all partitions.",
+          "zones": "The entities of zones that are not selected are disabled. They keep their settings."
+        },
+        "title": "Partitions and zones"
+      },
+      "assign": {
+        "title": "Assign zones",
+        "description": "Choose the zones of each partition as programmed in the panel. A zone can belong to several partitions. This changes nothing in the panel.",
+        "data": {
+          "partition_1": "Partition 1",
+          "partition_2": "Partition 2",
+          "partition_3": "Partition 3",
+          "partition_4": "Partition 4",
+          "partition_5": "Partition 5",
+          "partition_6": "Partition 6",
+          "partition_7": "Partition 7",
+          "partition_8": "Partition 8"
+        }
+      }
+    }
+  }
+}

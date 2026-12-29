@@ -1,12 +1,9 @@
 """Support for NX584 alarm control panels."""
 
-from datetime import timedelta
-import logging
 from typing import Any, override
 
 from nx584 import client
 import probatio
-import requests
 
 from homeassistant.components.alarm_control_panel import (
     PLATFORM_SCHEMA as ALARM_CONTROL_PANEL_PLATFORM_SCHEMA,
@@ -17,21 +14,22 @@ from homeassistant.components.alarm_control_panel import (
 )
 from homeassistant.const import CONF_HOST, CONF_NAME, CONF_PORT
 from homeassistant.core import HomeAssistant, callback
-from homeassistant.exceptions import PlatformNotReady
 from homeassistant.helpers import config_validation as cv
 from homeassistant.helpers.entity_platform import (
     AddConfigEntryEntitiesCallback,
     AddEntitiesCallback,
 )
 from homeassistant.helpers.typing import ConfigType, DiscoveryInfoType
-from homeassistant.helpers.event import async_call_later
+from homeassistant.helpers.update_coordinator import CoordinatorEntity
 
 from . import NX584ConfigEntry, async_import_yaml
-from .const import DEFAULT_HOST, DEFAULT_NAME, DEFAULT_PORT
-
-_LOGGER = logging.getLogger(__name__)
-
-SCAN_INTERVAL = timedelta(seconds=10)
+from .const import (
+    CONF_PARTITIONS,
+    DEFAULT_HOST,
+    DEFAULT_NAME,
+    DEFAULT_PORT,
+)
+from .coordinator import NX584Coordinator
 
 PLATFORM_SCHEMA = ALARM_CONTROL_PANEL_PLATFORM_SCHEMA.extend(
     {
@@ -64,26 +62,37 @@ async def async_setup_entry(
     entry: NX584ConfigEntry,
     async_add_entities: AddConfigEntryEntitiesCallback,
 ) -> None:
-    """Set up NX584 alarm panels for all reported partitions."""
-    alarm_client = entry.runtime_data.client
-    try:
-        partitions = await hass.async_add_executor_job(alarm_client.list_partitions)
-    except (requests.exceptions.ConnectionError, requests.exceptions.Timeout) as ex:
-        raise PlatformNotReady(f"Unable to connect to NX584: {ex}") from ex
+    """Set up an alarm panel for each partition, also for those reported later."""
+    coordinator = entry.runtime_data.partitions
+    selected: list[int] = entry.options.get(CONF_PARTITIONS, [])
+    known: set[int] = set()
 
-    entities = []
-    for part in partitions:
-        part_num = int(part["number"])
-        part_name = f"{entry.title} Partition {part_num}"
-        entities.append(
-            NX584Alarm(part_name, alarm_client, entry.entry_id, part_num)
-        )
+    @callback
+    def _async_add_new_partitions() -> None:
+        new = [
+            number
+            for number in sorted(coordinator.data)
+            if number not in known and (not selected or number in selected)
+        ]
+        known.update(new)
+        if new:
+            async_add_entities(
+                NX584Alarm(
+                    coordinator,
+                    f"{entry.title} Partition {number}",
+                    entry.runtime_data.client,
+                    entry.entry_id,
+                    number,
+                )
+                for number in new
+            )
 
-    async_add_entities(entities)
+    _async_add_new_partitions()
+    entry.async_on_unload(coordinator.async_add_listener(_async_add_new_partitions))
 
 
-class NX584Alarm(AlarmControlPanelEntity):
-    """Representation of a NX584-based alarm panel."""
+class NX584Alarm(CoordinatorEntity[NX584Coordinator], AlarmControlPanelEntity):
+    """Representation of a partition of a NX584-based alarm panel."""
 
     _attr_code_format = CodeFormat.NUMBER
     _attr_supported_features = (
@@ -94,24 +103,58 @@ class NX584Alarm(AlarmControlPanelEntity):
 
     def __init__(
         self,
+        coordinator: NX584Coordinator,
         name: str,
         alarm_client: client.Client,
         entry_id: str,
-        partition: int = 1,
+        partition: int,
     ) -> None:
         """Init the nx584 alarm panel."""
+        super().__init__(coordinator)
         self._attr_name = name
         self._partition = partition
         self._partition_mask = 1 << (partition - 1)
         self._attr_unique_id = (
-            f"{entry_id}_alarm"
-            if partition == 1
-            else f"{entry_id}_alarm_{partition}"
+            f"{entry_id}_alarm" if partition == 1 else f"{entry_id}_alarm_{partition}"
         )
         self._alarm = alarm_client
-        self._condition_flags: list[str] = []
-        self._ready_to_arm: bool = False
-        self._last_user: int | None = None
+
+    @property
+    def _partition_data(self) -> dict[str, Any]:
+        """Return the current data of this partition."""
+        return self.coordinator.data.get(self._partition, {})
+
+    @property
+    def _condition_flags(self) -> list[str]:
+        """Return the condition flags of this partition."""
+        return self._partition_data.get("condition_flags", [])
+
+    @property
+    @override
+    def available(self) -> bool:
+        """Return if the server reports this partition."""
+        return super().available and self._partition in self.coordinator.data
+
+    @property
+    @override
+    def alarm_state(self) -> AlarmControlPanelState | None:
+        """Return the state of the partition."""
+        flags = self._condition_flags
+        if "Siren on" in flags or "Steady siren on" in flags:
+            return AlarmControlPanelState.TRIGGERED
+        if not self._partition_data.get("armed"):
+            return AlarmControlPanelState.DISARMED
+        # An alarm of a zone type that is programmed to sound only the keypad: the
+        # CS575 sets no siren flag for it.
+        if "Alarm memory" in flags and "Pulsing buzzer" in flags:
+            return AlarmControlPanelState.TRIGGERED
+        if "Entry" in flags:
+            return AlarmControlPanelState.PENDING
+        if "Exit 1" in flags or "Exit 2" in flags:
+            return AlarmControlPanelState.ARMING
+        if "Entryguard (stay mode)" in flags:
+            return AlarmControlPanelState.ARMED_HOME
+        return AlarmControlPanelState.ARMED_AWAY
 
     @property
     @override
@@ -119,62 +162,10 @@ class NX584Alarm(AlarmControlPanelEntity):
         """Return partition-specific state attributes."""
         return {
             "partition": self._partition,
-            "ready_to_arm": self._ready_to_arm,
-            "last_user": self._last_user,
+            "ready_to_arm": "Ready to arm" in self._condition_flags,
+            "last_user": self._partition_data.get("last_user"),
             "condition_flags": self._condition_flags,
         }
-
-    def update(self) -> None:
-        """Process new events from panel."""
-        try:
-            partitions = self._alarm.list_partitions()
-        except (requests.exceptions.ConnectionError, requests.exceptions.Timeout) as ex:
-            _LOGGER.error("Unable to connect to NX584: %s", ex)
-            self._attr_available = False
-            return
-
-        part = next(
-            (p for p in partitions if int(p["number"]) == self._partition),
-            None,
-        )
-        if part is None:
-            _LOGGER.error("NX584 reports no partition %s", self._partition)
-            self._attr_available = False
-            return
-
-        self._attr_available = True
-        self._condition_flags = list(part.get("condition_flags", []))
-        self._ready_to_arm = "Ready to arm" in self._condition_flags
-        self._last_user = part.get("last_user")
-        stay_mode = "Entryguard (stay mode)" in self._condition_flags
-        is_exiting = any(
-            flag in self._condition_flags for flag in ("Exit 1", "Exit 2")
-        )
-
-        if not part["armed"]:
-            self._attr_alarm_state = AlarmControlPanelState.DISARMED
-        elif is_exiting:
-            self._attr_alarm_state = AlarmControlPanelState.ARMING
-        elif stay_mode:
-            self._attr_alarm_state = AlarmControlPanelState.ARMED_HOME
-        else:
-            self._attr_alarm_state = AlarmControlPanelState.ARMED_AWAY
-
-        if "Siren on" in self._condition_flags:
-            self._attr_alarm_state = AlarmControlPanelState.TRIGGERED
-
-    def _schedule_delayed_refresh(self, delay: float = 1.5) -> None:
-        """Schedule a single non-blocking state refresh after the panel responds."""
-        async_call_later(
-            self.hass,
-            delay,
-            lambda _now: self.async_schedule_update_ha_state(force_refresh=True),
-        )
-
-    @callback
-    def _async_delayed_refresh(self, _now: Any) -> None:
-        """Refresh state from the event loop."""
-        self.async_schedule_update_ha_state(force_refresh=True)
 
     @override
     async def async_alarm_disarm(self, code: str | None = None) -> None:
@@ -182,7 +173,6 @@ class NX584Alarm(AlarmControlPanelEntity):
         await self.hass.async_add_executor_job(
             lambda: self._alarm.disarm(code, partition=self._partition_mask)
         )
-        async_call_later(self.hass, 1.5, self._async_delayed_refresh)
 
     @override
     async def async_alarm_arm_home(self, code: str | None = None) -> None:
@@ -190,7 +180,6 @@ class NX584Alarm(AlarmControlPanelEntity):
         await self.hass.async_add_executor_job(
             lambda: self._alarm.arm("stay", partition=self._partition_mask)
         )
-        async_call_later(self.hass, 1.5, self._async_delayed_refresh)
 
     @override
     async def async_alarm_arm_away(self, code: str | None = None) -> None:
@@ -198,7 +187,6 @@ class NX584Alarm(AlarmControlPanelEntity):
         await self.hass.async_add_executor_job(
             lambda: self._alarm.arm("exit", partition=self._partition_mask)
         )
-        async_call_later(self.hass, 1.5, self._async_delayed_refresh)
 
     def alarm_bypass(self, zone: int) -> None:
         """Send bypass command."""
